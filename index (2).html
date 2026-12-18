@@ -1,0 +1,745 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>會議簽到與出席統計系統</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif; }
+    .tab-active { background: #111827; color: #fff; }
+    .tab-idle { background: #fff; color: #374151; }
+    .tab-idle:hover { background: #f3f4f6; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen">
+
+<script>
+  // =========================================================================
+  // 【重要】上線前，請把你的 Google Apps Script 網頁應用程式網址（結尾 /exec）
+  // 貼在下面雙引號裡面，存檔後上傳到 GitHub Pages 即可！
+  // =========================================================================
+  const DEFAULT_GAS_URL = "";
+  const BOARD_INTERVAL_MS = 30 * 1000; // 每 30 秒掃描一次
+  const BOARD_OPEN_BEFORE_MIN = 5;     // 會議開始前 5 分鐘才啟動
+</script>
+
+<!-- 頂部導覽列 -->
+<header class="bg-white border-b border-slate-200 sticky top-0 z-30">
+  <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+    <div class="flex items-center gap-2.5">
+      <div class="w-9 h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center font-bold text-sm">會</div>
+      <div>
+        <h1 class="font-bold text-slate-900 leading-tight">會議簽到與出席統計</h1>
+        <p id="connBadge" class="text-xs text-amber-600 font-medium">示範模式（尚未設定 GAS 網址）</p>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-2 flex-wrap">
+      <nav class="flex bg-slate-100 p-1 rounded-xl border border-slate-200 text-sm font-medium">
+        <button onclick="switchTab('checkin')" id="tabBtn-checkin" class="px-3 py-1.5 rounded-lg transition tab-active">會議簽到</button>
+        <button onclick="switchTab('board')" id="tabBtn-board" class="px-3 py-1.5 rounded-lg transition tab-idle">即時大看板</button>
+        <button onclick="switchTab('qr')" id="tabBtn-qr" class="px-3 py-1.5 rounded-lg transition tab-idle">會議 QR Code</button>
+        <button onclick="switchTab('dashboard')" id="tabBtn-dashboard" class="px-3 py-1.5 rounded-lg transition tab-idle">統計儀表板</button>
+      </nav>
+      <button onclick="openSettingsModal()" class="px-3 py-1.5 text-sm font-medium rounded-lg border border-slate-300 bg-white hover:bg-slate-50">
+        GAS 設定
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="max-w-6xl mx-auto px-4 py-6">
+
+  <!-- ==================== 頁籤 1：會議簽到 ==================== -->
+  <section id="view-checkin" class="max-w-md mx-auto">
+    <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+      <div class="text-center mb-5">
+        <span id="ciDateBadge" class="inline-block px-3 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-semibold mb-2">讀取中...</span>
+        <h2 id="ciMeetingTitle" class="text-xl font-bold text-slate-900">會議簽到</h2>
+        <p id="ciMeetingTime" class="text-sm text-slate-500 mt-1"></p>
+      </div>
+
+      <!-- 非今日阻擋提示 -->
+      <div id="ciBlockedBox" class="hidden bg-red-50 border border-red-200 text-red-700 rounded-xl p-4 text-sm text-center font-medium">
+        非今日會議，系統僅開放簽到當天日期的會議。
+      </div>
+
+      <!-- 簽到表單 -->
+      <div id="ciFormBox" class="space-y-4">
+        <!-- 已記住身分卡片 -->
+        <div id="ciRememberBox" class="hidden bg-emerald-50 border border-emerald-200 rounded-xl p-4 flex items-center justify-between">
+          <div>
+            <p class="text-xs text-emerald-700">已記住您的手機身分</p>
+            <p id="ciRememberName" class="font-bold text-emerald-900 text-lg"></p>
+          </div>
+          <button onclick="clearSavedMember()" class="text-xs text-emerald-700 underline hover:text-emerald-900">切換姓名</button>
+        </div>
+
+        <!-- 姓名搜尋下拉 -->
+        <div id="ciSelectBox" class="space-y-2">
+          <label class="block text-sm font-medium text-slate-700">請選擇您的姓名</label>
+          <input id="ciSearch" type="text" placeholder="輸入姓名關鍵字篩選..." oninput="renderMemberOptions()"
+            class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-slate-900" />
+          <select id="ciMemberSelect" size="5"
+            class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-slate-900">
+          </select>
+        </div>
+
+        <!-- 請假備註 -->
+        <div>
+          <label class="block text-sm font-medium text-slate-700 mb-1">備註（請假時可填寫原因）</label>
+          <input id="ciNote" type="text" placeholder="例如：公出、身體不適..."
+            class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-slate-900" />
+        </div>
+
+        <div class="grid grid-cols-2 gap-3 pt-2">
+          <button id="btnAttend" onclick="submitCheckin('出席')"
+            class="w-full py-3 rounded-xl bg-slate-900 text-white font-bold text-base hover:bg-slate-800 disabled:opacity-50">
+            出席簽到
+          </button>
+          <button id="btnLeave" onclick="submitCheckin('請假')"
+            class="w-full py-3 rounded-xl bg-amber-500 text-white font-bold text-base hover:bg-amber-600 disabled:opacity-50">
+            登記請假
+          </button>
+        </div>
+      </div>
+
+      <!-- 訊息提示 -->
+      <div id="ciMsg" class="hidden mt-4 rounded-xl p-3 text-sm font-medium text-center"></div>
+    </div>
+  </section>
+
+  <!-- ==================== 頁籤 2：即時大看板 ==================== -->
+  <section id="view-board" class="hidden space-y-5">
+    <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h2 id="bdTitle" class="text-xl font-bold text-slate-900">即時報到大看板</h2>
+        <p id="bdStatus" class="text-sm text-slate-500 mt-0.5">等待啟動中...</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <button onclick="manualRefreshBoard()" class="px-3 py-1.5 text-sm rounded-lg border border-slate-300 bg-white hover:bg-slate-50">立即更新</button>
+        <button onclick="toggleFullscreen()" class="px-3 py-1.5 text-sm rounded-lg bg-slate-900 text-white hover:bg-slate-800">全螢幕投影</button>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <!-- 左側：超大當日 QR Code -->
+      <div class="lg:col-span-4 bg-white rounded-2xl shadow-sm border border-slate-200 p-6 flex flex-col items-center justify-center text-center">
+        <p id="bdDateLabel" class="text-sm font-bold text-slate-600 mb-3"></p>
+        <div id="bdQrCanvas" class="p-3 bg-white border-2 border-slate-900 rounded-2xl inline-block"></div>
+        <p class="text-sm text-slate-600 mt-4 font-medium">請使用手機掃描 QR Code 簽到</p>
+      </div>
+
+      <!-- 右側：統計卡 + 動態名單牆 -->
+      <div class="lg:col-span-8 space-y-5">
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 text-center">
+            <p class="text-xs text-slate-500 font-medium">應出席人數</p>
+            <p id="bdExpected" class="text-3xl font-extrabold text-slate-900 mt-1">0</p>
+          </div>
+          <div class="bg-white rounded-2xl shadow-sm border border-emerald-200 p-4 text-center">
+            <p class="text-xs text-emerald-700 font-medium">實際出席（含遲到）</p>
+            <p id="bdActual" class="text-3xl font-extrabold text-emerald-600 mt-1">0</p>
+          </div>
+          <div class="bg-white rounded-2xl shadow-sm border border-rose-200 p-4 text-center">
+            <p class="text-xs text-rose-700 font-medium">缺席／未報到</p>
+            <p id="bdAbsent" class="text-3xl font-extrabold text-rose-600 mt-1">0</p>
+          </div>
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 text-center">
+            <p class="text-xs text-slate-500 font-medium">目前出席率</p>
+            <p id="bdRate" class="text-3xl font-extrabold text-slate-900 mt-1">0%</p>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
+            <h3 class="font-bold text-emerald-700 mb-3 text-sm">已報到名單 (<span id="bdAttCount">0</span>)</h3>
+            <div id="bdAttList" class="flex flex-wrap gap-2"></div>
+          </div>
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
+            <h3 class="font-bold text-slate-600 mb-3 text-sm">請假／未報到 (<span id="bdMissCount">0</span>)</h3>
+            <div id="bdMissList" class="flex flex-wrap gap-2"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 頁籤 3：會議 QR Code ==================== -->
+  <section id="view-qr" class="hidden max-w-lg mx-auto">
+    <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 space-y-4">
+      <h2 class="text-lg font-bold text-slate-900">產生會議 QR Code</h2>
+      <div>
+        <label class="block text-sm font-medium text-slate-700 mb-1">選擇會議場次</label>
+        <select id="qrMeetingSelect" onchange="renderCustomQR()"
+          class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"></select>
+      </div>
+      <div class="flex flex-col items-center py-4 bg-slate-50 rounded-2xl border border-dashed border-slate-300">
+        <canvas id="qrExportCanvas" width="360" height="430" class="rounded-xl shadow-sm bg-white max-w-full"></canvas>
+      </div>
+      <button onclick="downloadQRImage()" class="w-full py-2.5 rounded-xl bg-slate-900 text-white font-bold text-sm hover:bg-slate-800">
+        下載 QR Code 圖片（含西元日期標題）
+      </button>
+    </div>
+  </section>
+
+  <!-- ==================== 頁籤 4：統計儀表板 ==================== -->
+  <section id="view-dashboard" class="hidden space-y-5">
+    <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3 flex-wrap">
+        <label class="text-sm font-medium text-slate-700">統計區間：</label>
+        <select id="dashPeriodSelect" onchange="renderDashboard()"
+          class="px-3 py-1.5 border border-slate-300 rounded-lg text-sm bg-white font-medium"></select>
+      </div>
+      <button onclick="exportDashboardCSV()" class="px-4 py-1.5 rounded-lg bg-slate-900 text-white text-sm font-medium hover:bg-slate-800">
+        匯出 CSV 報表
+      </button>
+    </div>
+
+    <!-- 單日會議統計 -->
+    <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <h3 class="font-bold text-slate-900">單日會議統計</h3>
+        <select id="dashMeetingSelect" onchange="renderSingleMeetingStats()"
+          class="px-3 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"></select>
+      </div>
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div class="bg-slate-50 rounded-xl p-4 text-center">
+          <p class="text-xs text-slate-500">應出席人數</p>
+          <p id="dmExpected" class="text-2xl font-bold text-slate-900 mt-1">0</p>
+        </div>
+        <div class="bg-emerald-50 rounded-xl p-4 text-center">
+          <p class="text-xs text-emerald-700">實際出席人數（含遲到）</p>
+          <p id="dmActual" class="text-2xl font-bold text-emerald-700 mt-1">0</p>
+        </div>
+        <div class="bg-rose-50 rounded-xl p-4 text-center">
+          <p class="text-xs text-rose-700">缺席人數</p>
+          <p id="dmAbsent" class="text-2xl font-bold text-rose-700 mt-1">0</p>
+        </div>
+        <div class="bg-slate-50 rounded-xl p-4 text-center">
+          <p class="text-xs text-slate-500">單場出席率</p>
+          <p id="dmRate" class="text-2xl font-bold text-slate-900 mt-1">0%</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- 個人出席率統計表（選項 A：四項相加 100%） -->
+    <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 overflow-x-auto">
+      <div class="mb-3">
+        <h3 class="font-bold text-slate-900">個人出席率統計（分母含請假，四項比例相加 100%）</h3>
+        <p class="text-xs text-slate-500">已自動依人員的「加入日期」與「離職日期」排除非在職期間場次。</p>
+      </div>
+      <table class="w-full text-sm text-left border-collapse">
+        <thead>
+          <tr class="bg-slate-100 text-slate-700">
+            <th class="py-2.5 px-3 rounded-l-lg">姓名</th>
+            <th class="py-2.5 px-3">組別</th>
+            <th class="py-2.5 px-3 text-right">應到場次</th>
+            <th class="py-2.5 px-3 text-right text-emerald-700">準時出席 %</th>
+            <th class="py-2.5 px-3 text-right text-amber-700">遲到 %</th>
+            <th class="py-2.5 px-3 text-right text-blue-700">請假 %</th>
+            <th class="py-2.5 px-3 text-right text-rose-700 rounded-r-lg">缺席 %</th>
+          </tr>
+        </thead>
+        <tbody id="dashTableBody" class="divide-y divide-slate-100"></tbody>
+      </table>
+    </div>
+  </section>
+
+</main>
+
+<!-- GAS 設定視窗 -->
+<div id="settingsModal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+  <div class="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl">
+    <h3 class="font-bold text-lg text-slate-900">GAS 後端連線設定</h3>
+    <p class="text-xs text-slate-500">請貼上部署完成後的 Google Apps Script 網頁應用程式網址（結尾為 <code>/exec</code>）。留空則使用示範資料。</p>
+    <input id="gasUrlInput" type="url" placeholder="https://script.google.com/macros/s/xxxxx/exec"
+      class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-slate-900" />
+    <div class="flex justify-end gap-2">
+      <button onclick="closeSettingsModal()" class="px-4 py-2 text-sm rounded-lg border border-slate-300 hover:bg-slate-50">取消</button>
+      <button onclick="saveGasUrl()" class="px-4 py-2 text-sm rounded-lg bg-slate-900 text-white font-medium hover:bg-slate-800">儲存並連線</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  const urlParams = new URLSearchParams(window.location.search);
+  const paramDate = urlParams.get('date') || '';
+  const paramId = urlParams.get('id') || '';
+  const paramView = urlParams.get('view') || '';
+
+  let GAS_URL = localStorage.getItem('MEETING_GAS_URL') || DEFAULT_GAS_URL;
+  let state = {
+    today: new Date().toISOString().slice(0, 10),
+    members: [],
+    meetings: [],
+    logs: [],
+    currentMeeting: null,
+    isToday: true
+  };
+  let boardTimer = null;
+  let wakeupTimer = null;
+  let latestDashRows = [];
+
+  // 示範資料（未填 GAS 網址時使用）
+  function loadDemoData() {
+    const t = getLocalTodayStr();
+    state.today = t;
+    state.members = [
+      { name: '王小明', group: '業務組', active: true, joinDate: '', leaveDate: '' },
+      { name: '陳美玲', group: '行政組', active: true, joinDate: '2026-07-01', leaveDate: '' },
+      { name: '林志豪', group: '業務組', active: false, joinDate: '', leaveDate: '2026-10-15' },
+      { name: '張雅婷', group: '設計組', active: true, joinDate: '', leaveDate: '' }
+    ];
+    state.meetings = [
+      { id: 'M01', date: t, title: '例行會議（示範）', startTime: '14:00', bufferMin: 15, expected: null },
+      { id: 'M02', date: '2026-11-10', title: '11月檢討會議', startTime: '10:00', bufferMin: 15, expected: null }
+    ];
+    state.logs = [
+      { timestamp: t + ' 13:52:10', meetingId: 'M01', date: t, title: '例行會議（示範）', name: '王小明', status: '出席', note: '' },
+      { timestamp: t + ' 14:18:05', meetingId: 'M01', date: t, title: '例行會議（示範）', name: '陳美玲', status: '遲到', note: '' },
+      { timestamp: '2026-11-10 09:55:00', meetingId: 'M02', date: '2026-11-10', title: '11月檢討會議', name: '王小明', status: '出席', note: '' }
+    ];
+  }
+
+  function getLocalTodayStr() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function isEligibleOnDate(member, targetDate) {
+    if (member.joinDate && member.joinDate > targetDate) return false;
+    if (member.leaveDate && member.leaveDate <= targetDate) return false;
+    if (!member.active && !member.leaveDate) return false;
+    return true;
+  }
+
+  function updateConnBadge() {
+    const el = document.getElementById('connBadge');
+    if (GAS_URL) {
+      el.textContent = '已連線 Google 試算表 (GAS)';
+      el.className = 'text-xs text-emerald-600 font-medium';
+    } else {
+      el.textContent = '示範模式（尚未設定 GAS 網址）';
+      el.className = 'text-xs text-amber-600 font-medium';
+    }
+  }
+
+  function openSettingsModal() {
+    document.getElementById('gasUrlInput').value = GAS_URL;
+    document.getElementById('settingsModal').classList.remove('hidden');
+  }
+  function closeSettingsModal() {
+    document.getElementById('settingsModal').classList.add('hidden');
+  }
+  function saveGasUrl() {
+    const val = document.getElementById('gasUrlInput').value.trim();
+    GAS_URL = val;
+    localStorage.setItem('MEETING_GAS_URL', val);
+    closeSettingsModal();
+    updateConnBadge();
+    initApp();
+  }
+
+  function switchTab(tab) {
+    ['checkin', 'board', 'qr', 'dashboard'].forEach(t => {
+      document.getElementById(`view-${t}`).classList.toggle('hidden', t !== tab);
+      const btn = document.getElementById(`tabBtn-${t}`);
+      btn.className = `px-3 py-1.5 rounded-lg transition ${t === tab ? 'tab-active' : 'tab-idle'}`;
+    });
+    if (tab === 'board') {
+      startBoardWatcher();
+    } else {
+      clearBoardTimers();
+    }
+    if (tab === 'qr') renderCustomQR();
+    if (tab === 'dashboard') renderDashboard();
+  }
+
+  async function initApp() {
+    updateConnBadge();
+    if (GAS_URL) {
+      try {
+        const res = await fetch(`${GAS_URL}?action=dashboard`);
+        const data = await res.json();
+        if (data.ok) {
+          state.today = data.serverToday;
+          state.members = data.members || [];
+          state.meetings = data.meetings || [];
+          state.logs = data.logs || [];
+        } else {
+          loadDemoData();
+        }
+      } catch (e) {
+        alert('GAS 連線失敗，將暫時切換至示範模式。');
+        loadDemoData();
+      }
+    } else {
+      loadDemoData();
+    }
+
+    const targetDate = paramDate || state.today;
+    state.isToday = targetDate === state.today;
+    state.currentMeeting = state.meetings.find(m => m.date === targetDate && (!paramId || m.id === paramId)) || null;
+
+    setupCheckinView(targetDate);
+    setupQRSelect();
+    setupDashboardSelects();
+
+    if (paramView === 'board') switchTab('board');
+  }
+
+  // ==================== 簽到頁 ====================
+  function setupCheckinView(targetDate) {
+    document.getElementById('ciDateBadge').textContent = `${targetDate} 會議簽到`;
+    if (state.currentMeeting) {
+      document.getElementById('ciMeetingTitle').textContent = state.currentMeeting.title;
+      document.getElementById('ciMeetingTime').textContent = `開始時間：${state.currentMeeting.startTime}（緩衝 ${state.currentMeeting.bufferMin || 15} 分鐘）`;
+    } else {
+      document.getElementById('ciMeetingTitle').textContent = '查無此日期的會議';
+      document.getElementById('ciMeetingTime').textContent = '';
+    }
+
+    const blocked = !state.isToday || !state.currentMeeting;
+    document.getElementById('ciBlockedBox').classList.toggle('hidden', !blocked);
+    document.getElementById('ciFormBox').classList.toggle('hidden', blocked);
+    if (!state.isToday) {
+      document.getElementById('ciBlockedBox').textContent = '非今日會議，系統僅開放簽到當天日期的會議。';
+    } else if (!state.currentMeeting) {
+      document.getElementById('ciBlockedBox').textContent = `今日 (${state.today}) 尚未在試算表 Meetings 中建立會議。`;
+    }
+
+    const saved = localStorage.getItem('SAVED_MEMBER_NAME');
+    if (saved) {
+      document.getElementById('ciRememberBox').classList.remove('hidden');
+      document.getElementById('ciRememberName').textContent = saved;
+      document.getElementById('ciSelectBox').classList.add('hidden');
+    } else {
+      document.getElementById('ciRememberBox').classList.add('hidden');
+      document.getElementById('ciSelectBox').classList.remove('hidden');
+      renderMemberOptions();
+    }
+  }
+
+  function clearSavedMember() {
+    localStorage.removeItem('SAVED_MEMBER_NAME');
+    document.getElementById('ciRememberBox').classList.add('hidden');
+    document.getElementById('ciSelectBox').classList.remove('hidden');
+    renderMemberOptions();
+  }
+
+  function renderMemberOptions() {
+    const kw = (document.getElementById('ciSearch').value || '').trim().toLowerCase();
+    const sel = document.getElementById('ciMemberSelect');
+    const eligible = state.members.filter(m => m.active && (!m.leaveDate || m.leaveDate > state.today));
+    const filtered = eligible.filter(m => m.name.toLowerCase().includes(kw) || (m.group || '').toLowerCase().includes(kw));
+    sel.innerHTML = filtered.map(m => `<option value="${m.name}">${m.name}${m.group ? '（' + m.group + '）' : ''}</option>`).join('');
+  }
+
+  async function submitCheckin(type) {
+    const saved = localStorage.getItem('SAVED_MEMBER_NAME');
+    const sel = document.getElementById('ciMemberSelect');
+    const name = saved || (sel ? sel.value : '');
+    const note = document.getElementById('ciNote').value.trim();
+    const msgEl = document.getElementById('ciMsg');
+
+    if (!name) {
+      showMsg(msgEl, '請先選擇您的姓名', 'error');
+      return;
+    }
+
+    document.getElementById('btnAttend').disabled = true;
+    document.getElementById('btnLeave').disabled = true;
+
+    try {
+      if (GAS_URL) {
+        const res = await fetch(GAS_URL, {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'checkin',
+            date: state.today,
+            meetingId: state.currentMeeting.id,
+            name,
+            type,
+            note
+          })
+        });
+        const data = await res.json();
+        if (data.ok) {
+          localStorage.setItem('SAVED_MEMBER_NAME', name);
+          showMsg(msgEl, data.message, 'success');
+          state.logs.push({
+            timestamp: data.timestamp, meetingId: state.currentMeeting.id,
+            date: state.today, title: state.currentMeeting.title, name, status: data.status, note
+          });
+        } else {
+          showMsg(msgEl, data.message, 'error');
+        }
+      } else {
+        // 示範模式
+        const dup = state.logs.find(l => l.date === state.today && l.name === name);
+        if (dup) {
+          showMsg(msgEl, `${name} 您今天已完成簽到（狀態：${dup.status}），無需重複送出。`, 'error');
+        } else {
+          localStorage.setItem('SAVED_MEMBER_NAME', name);
+          state.logs.push({
+            timestamp: `${state.today} ${new Date().toTimeString().slice(0,8)}`,
+            meetingId: state.currentMeeting.id, date: state.today,
+            title: state.currentMeeting.title, name, status: type, note
+          });
+          showMsg(msgEl, `【示範模式】${name} 已完成「${type}」登記！`, 'success');
+        }
+      }
+    } catch (err) {
+      showMsg(msgEl, '送出失敗，請稍後再試：' + err.message, 'error');
+    } finally {
+      document.getElementById('btnAttend').disabled = false;
+      document.getElementById('btnLeave').disabled = false;
+    }
+  }
+
+  function showMsg(el, text, type) {
+    el.textContent = text;
+    el.className = `mt-4 rounded-xl p-3 text-sm font-medium text-center ${
+      type === 'success' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-red-50 text-red-700 border border-red-200'
+    }`;
+    el.classList.remove('hidden');
+  }
+
+  // ==================== 即時大看板（前 5 分鐘啟動 + 30 秒掃描 + 開始後停止） ====================
+  function clearBoardTimers() {
+    if (boardTimer) { clearInterval(boardTimer); boardTimer = null; }
+    if (wakeupTimer) { clearInterval(wakeupTimer); wakeupTimer = null; }
+  }
+
+  function renderBoardQR(meeting) {
+    const container = document.getElementById('bdQrCanvas');
+    container.innerHTML = '';
+    const baseUrl = window.location.href.split('?')[0];
+    const targetUrl = meeting ? `${baseUrl}?date=${meeting.date}&id=${encodeURIComponent(meeting.id)}` : baseUrl;
+    new QRCode(container, { text: targetUrl, width: 220, height: 220 });
+  }
+
+  function startBoardWatcher() {
+    clearBoardTimers();
+    const meeting = state.meetings.find(m => m.date === state.today) || state.meetings[0] || null;
+    document.getElementById('bdTitle').textContent = meeting ? `${meeting.title}｜即時報到大看板` : '即時報到大看板';
+    document.getElementById('bdDateLabel').textContent = meeting ? `${meeting.date}（開始：${meeting.startTime}）` : state.today;
+    renderBoardQR(meeting);
+    manualRefreshBoard(); // 先渲染一次目前畫面
+
+    const statusEl = document.getElementById('bdStatus');
+    if (!meeting || meeting.date !== state.today) {
+      statusEl.textContent = '非今日會議，已停止自動更新';
+      return;
+    }
+
+    const checkWindow = () => {
+      const now = new Date();
+      const [hh, mm] = meeting.startTime.split(':').map(Number);
+      const startDt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hh, mm, 0);
+      const openDt = new Date(startDt.getTime() - BOARD_OPEN_BEFORE_MIN * 60 * 1000);
+
+      if (now.getTime() < openDt.getTime()) {
+        const waitMin = Math.ceil((openDt.getTime() - now.getTime()) / 60000);
+        statusEl.textContent = `尚未進入掃描時段（約 ${waitMin} 分鐘後，於開會前 5 分鐘自動啟動每 30 秒更新）`;
+      } else if (now.getTime() >= startDt.getTime()) {
+        clearBoardTimers();
+        statusEl.textContent = '會議已開始，已停止自動更新';
+      } else {
+        if (wakeupTimer) { clearInterval(wakeupTimer); wakeupTimer = null; }
+        manualRefreshBoard();
+        if (!boardTimer) {
+          boardTimer = setInterval(manualRefreshBoard, BOARD_INTERVAL_MS);
+        }
+      }
+    };
+
+    checkWindow();
+    if (!boardTimer && statusEl.textContent.includes('尚未進入')) {
+      wakeupTimer = setInterval(checkWindow, BOARD_INTERVAL_MS);
+    }
+  }
+
+  async function manualRefreshBoard() {
+    const meeting = state.meetings.find(m => m.date === state.today) || null;
+    const statusEl = document.getElementById('bdStatus');
+    if (GAS_URL && meeting) {
+      try {
+        const res = await fetch(`${GAS_URL}?action=board&date=${meeting.date}&id=${encodeURIComponent(meeting.id)}`);
+        const data = await res.json();
+        if (data.ok) {
+          applyBoardUI(data.stats, data.attended, [...data.leaveList, ...data.absentList]);
+          if (data.meetingStarted) {
+            clearBoardTimers();
+            statusEl.textContent = `會議已開始，已停止自動更新｜最後更新：${data.serverTime}`;
+          } else if (data.beforeWindow) {
+            statusEl.textContent = `尚未進入掃描時段（將於會議前 5 分鐘自動開始）｜最後更新：${data.serverTime}`;
+          } else {
+            statusEl.textContent = `即時更新中（每 30 秒）｜最後更新：${data.serverTime}`;
+          }
+          return;
+        }
+      } catch (e) {}
+    }
+
+    // 示範模式或本地計算
+    const targetDate = meeting ? meeting.date : state.today;
+    const eligible = state.members.filter(m => isEligibleOnDate(m, targetDate));
+    const dayLogs = state.logs.filter(l => l.date === targetDate);
+    const map = {};
+    dayLogs.forEach(l => map[l.name] = l);
+    const att = [], miss = [];
+    eligible.forEach(m => {
+      const r = map[m.name];
+      if (r && (r.status === '出席' || r.status === '遲到')) att.push({ name: m.name, time: r.timestamp.slice(11, 16) });
+      else miss.push({ name: m.name, note: r && r.status === '請假' ? '請假' : '未到' });
+    });
+    const exp = eligible.length;
+    applyBoardUI({ expected: exp, actual: att.length, absent: Math.max(0, exp - att.length), rate: exp ? Math.round(att.length / exp * 1000) / 10 : 0 }, att, miss);
+  }
+
+  function applyBoardUI(stats, att, miss) {
+    document.getElementById('bdExpected').textContent = stats.expected;
+    document.getElementById('bdActual').textContent = stats.actual;
+    document.getElementById('bdAbsent').textContent = stats.absent;
+    document.getElementById('bdRate').textContent = `${stats.rate}%`;
+    document.getElementById('bdAttCount').textContent = att.length;
+    document.getElementById('bdMissCount').textContent = miss.length;
+    document.getElementById('bdAttList').innerHTML = att.map(p => `<span class="px-3 py-1.5 rounded-full bg-emerald-100 text-emerald-800 text-sm font-semibold">${p.name}</span>`).join('') || '<span class="text-sm text-slate-400">尚無人報到</span>';
+    document.getElementById('bdMissList').innerHTML = miss.map(p => `<span class="px-3 py-1.5 rounded-full bg-slate-100 text-slate-700 text-sm font-medium">${p.name}${p.note === '請假' ? '（假）' : ''}</span>`).join('') || '<span class="text-sm text-emerald-600 font-medium">全員已報到！</span>';
+  }
+
+  function toggleFullscreen() {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen();
+    else document.exitFullscreen();
+  }
+
+  // ==================== 會議 QR Code 產生器 ====================
+  function setupQRSelect() {
+    const sel = document.getElementById('qrMeetingSelect');
+    sel.innerHTML = state.meetings.map(m => `<option value="${m.date}|${m.id}">${m.date}｜${m.title}</option>`).join('');
+  }
+
+  function renderCustomQR() {
+    const val = document.getElementById('qrMeetingSelect').value;
+    if (!val) return;
+    const [date, id] = val.split('|');
+    const meeting = state.meetings.find(m => m.date === date && m.id === id);
+    const baseUrl = window.location.href.split('?')[0];
+    const url = `${baseUrl}?date=${date}&id=${encodeURIComponent(id)}`;
+
+    const temp = document.createElement('div');
+    new QRCode(temp, { text: url, width: 280, height: 280, correctLevel: QRCode.CorrectLevel.H });
+    setTimeout(() => {
+      const qrImg = temp.querySelector('canvas') || temp.querySelector('img');
+      const canvas = document.getElementById('qrExportCanvas');
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#111827';
+      ctx.font = 'bold 20px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`${date} 會議簽到`, canvas.width / 2, 42);
+      ctx.fillStyle = '#4b5563';
+      ctx.font = '15px sans-serif';
+      ctx.fillText(meeting ? meeting.title : '', canvas.width / 2, 70);
+      if (qrImg) ctx.drawImage(qrImg, 40, 95, 280, 280);
+      ctx.fillStyle = '#6b7280';
+      ctx.font = '13px sans-serif';
+      ctx.fillText('請以手機掃描此 QR Code 完成簽到', canvas.width / 2, 405);
+    }, 80);
+  }
+
+  function downloadQRImage() {
+    const val = document.getElementById('qrMeetingSelect').value;
+    const [date] = (val || state.today).split('|');
+    const canvas = document.getElementById('qrExportCanvas');
+    const a = document.createElement('a');
+    a.download = `meeting_qr_${date}.png`;
+    a.href = canvas.toDataURL('image/png');
+    a.click();
+  }
+
+  // ==================== 統計儀表板 ====================
+  function setupDashboardSelects() {
+    const months = [...new Set(state.meetings.map(m => m.date.slice(0, 7)))].sort().reverse();
+    const pSel = document.getElementById('dashPeriodSelect');
+    pSel.innerHTML = `<option value="ALL">年度總統計（全部）</option>` + months.map(mo => `<option value="${mo}">${mo} 月份統計</option>`).join('');
+
+    const mSel = document.getElementById('dashMeetingSelect');
+    mSel.innerHTML = state.meetings.map(m => `<option value="${m.date}|${m.id}">${m.date}｜${m.title}</option>`).join('');
+  }
+
+  function renderSingleMeetingStats() {
+    const val = document.getElementById('dashMeetingSelect').value;
+    if (!val) return;
+    const [date, id] = val.split('|');
+    const eligible = state.members.filter(m => isEligibleOnDate(m, date));
+    const dayLogs = state.logs.filter(l => l.date === date && (!l.meetingId || l.meetingId === id));
+    const actual = dayLogs.filter(l => l.status === '出席' || l.status === '遲到').length;
+    const exp = eligible.length;
+    document.getElementById('dmExpected').textContent = exp;
+    document.getElementById('dmActual').textContent = actual;
+    document.getElementById('dmAbsent').textContent = Math.max(0, exp - actual);
+    document.getElementById('dmRate').textContent = exp ? `${Math.round(actual / exp * 1000) / 10}%` : '0%';
+  }
+
+  function renderDashboard() {
+    renderSingleMeetingStats();
+    const period = document.getElementById('dashPeriodSelect').value;
+    const targetMeetings = period === 'ALL' ? state.meetings : state.meetings.filter(m => m.date.startsWith(period));
+    const tbody = document.getElementById('dashTableBody');
+    latestDashRows = [];
+
+    tbody.innerHTML = state.members.map(member => {
+      let total = 0, onTime = 0, late = 0, leave = 0, absent = 0;
+      targetMeetings.forEach(m => {
+        if (!isEligibleOnDate(member, m.date)) return;
+        total++;
+        const log = state.logs.find(l => l.date === m.date && l.name === member.name);
+        if (!log) absent++;
+        else if (log.status === '出席') onTime++;
+        else if (log.status === '遲到') late++;
+        else if (log.status === '請假') leave++;
+        else absent++;
+      });
+
+      const pct = n => total > 0 ? `${(n / total * 100).toFixed(1)}%` : '-';
+      latestDashRows.push({
+        姓名: member.name, 組別: member.group || '', 應到場次: total,
+        準時出席率: pct(onTime), 遲到率: pct(late), 請假率: pct(leave), 缺席率: pct(absent)
+      });
+
+      return `<tr class="hover:bg-slate-50">
+        <td class="py-2.5 px-3 font-medium text-slate-900">${member.name}</td>
+        <td class="py-2.5 px-3 text-slate-500">${member.group || '-'}</td>
+        <td class="py-2.5 px-3 text-right">${total}</td>
+        <td class="py-2.5 px-3 text-right text-emerald-700 font-semibold">${pct(onTime)}</td>
+        <td class="py-2.5 px-3 text-right text-amber-700">${pct(late)}</td>
+        <td class="py-2.5 px-3 text-right text-blue-700">${pct(leave)}</td>
+        <td class="py-2.5 px-3 text-right text-rose-700">${pct(absent)}</td>
+      </tr>`;
+    }).join('');
+  }
+
+  function exportDashboardCSV() {
+    if (!latestDashRows.length) return;
+    const headers = Object.keys(latestDashRows[0]);
+    const csv = '\uFEFF' + [headers.join(','), ...latestDashRows.map(r => headers.map(h => r[h]).join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `meeting_stats_${document.getElementById('dashPeriodSelect').value}.csv`;
+    a.click();
+  }
+
+  initApp();
+</script>
+</body>
+</html>
